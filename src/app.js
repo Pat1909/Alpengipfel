@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const SHELL = /*__SHELL__*/'';
 // the summit page's own text (written for search engines) stays visible in the summit's overview tab
 const SEO_TEXT = (() => { const a = document.querySelector('#app-root article.seo'); return a ? { id: window.AG_PEAK, html: a.innerHTML.replace(/<h1>[\s\S]*?<\/h1>/, '') } : null; })();
-if ($('app-root')) $('app-root').innerHTML = SHELL;
+if ($('app-root') && !$('app')) $('app-root').innerHTML = SHELL;      // index.html already carries it
 // Hosted on a web server each summit has its own address; the single-file build keeps everything on one page.
 const HOSTED = !$('data-peaks') && location.protocol.startsWith('http');
 const ROOT = new URL(window.AG_BASE || './', location.href).pathname;
@@ -26,6 +26,61 @@ function readColors() {
 function colorOf(e) { const b = bandOf(e); return cssColors[b < 0 ? '--h4' : BANDS[b][2]]; }
 const arr = v => v == null || v === -1 ? [] : (Array.isArray(v) ? v : [v]);
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss');
+/* ---------- search by name: umlauts in any spelling, known names of massifs, best matches first, similar names as a last resort ---------- */
+const fold = s => norm(s).replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u').replace(/œ/g, 'o').replace(/['’´`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// massifs and mountains people look for whose summit carries another name in OpenStreetMap: name -> summits
+const ALIAS = { 'Drei Zinnen': [11050889060, 2025315435, 2025315453], 'Tre Cime di Lavaredo': [11050889060, 2025315435, 2025315453], Pilatus: [26864935], Marmolada: [534251275], Marmolata: [534251275], 'Dents du Midi': [26863114],
+  'Wilder Kaiser': [713546737], Rax: [26863147], Untersberg: [21634385, 2119792086], Tegelberg: [517227749], Watzmann: [364134323], Dachstein: [26862760], Kampenwand: [1772512527], 'Monte Rosa': [414760065], Rosengarten: [2194879257],
+  Schlern: [313719257], Sella: [307292232], 'Monte Baldo': [26862714], Civetta: [26863830] };
+let aliasOf = new Map();
+function buildSearch() {
+  const P = D.peaks;
+  for (const [name, ids] of Object.entries(ALIAS)) for (const id of ids) { const i = indexOfId(id); if (i >= 0) { if (!aliasOf.has(i)) aliasOf.set(i, []); aliasOf.get(i).push(name); } }
+  P.nn = P.n.map((n, i) => ' ' + fold(n + (P.an[i] ? ' ' + P.an[i] : '') + (aliasOf.has(i) ? ' ' + aliasOf.get(i).join(' ') : '')) + ' ');
+}
+const nameParts = i => { const P = D.peaks; return [...P.n[i].split(/ - | \/ |[();]/), ...(P.an[i] ? String(P.an[i]).split(/[,;]/) : []), ...(aliasOf.get(i) || [])].map(fold).filter(Boolean); };
+function typos(a, b, max) {                         // edit distance (swapped neighbours count once), max + 1 when further apart
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let p2 = [], p = Array.from({ length: b.length + 1 }, (_, k) => k);
+  for (let x = 1; x <= a.length; x++) {
+    const c = [x]; let low = x;
+    for (let y = 1; y <= b.length; y++) {
+      let v = Math.min(p[y] + 1, c[y - 1] + 1, p[y - 1] + (a[x - 1] === b[y - 1] ? 0 : 1));
+      if (x > 1 && y > 1 && a[x - 1] === b[y - 2] && a[x - 2] === b[y - 1]) v = Math.min(v, p2[y - 2] + 1);
+      c.push(v); if (v < low) low = v;
+    }
+    if (low > max) return max + 1;
+    p2 = p; p = c;
+  }
+  return p[b.length];
+}
+let lastSearch = null;
+function searchPeaks(text) {                        // -> { q, rank: Map summit -> 0 (exactly this name) … 5, similar: only similar names found }
+  const q = fold(text); if (lastSearch && lastSearch.q === q) return lastSearch;
+  const P = D.peaks, rank = new Map(); let similar = false;
+  if (q) {
+    for (let i = 0; i < N; i++) if (P.nn[i].includes(q)) {
+      const nn = P.nn[i]; rank.set(i, !nn.includes(' ' + q) ? 4 : !nn.includes(' ' + q + ' ') ? 3 : nameParts(i).includes(q) ? 0 : nn.startsWith(' ' + q + ' ') ? 1 : 2);
+    }
+    const words = q.split(' ');
+    if (!rank.size && words.length > 1) {           // "Zugspitze Bayern", "Hochkönig Salzburg": each word in the name, the group or the region
+      for (let i = 0; i < N; i++) { if (!words.some(w => P.nn[i].includes(' ' + w))) continue;
+        const pl = placeNames(i), all = P.nn[i] + fold([pl.g, pl.s, ...arr(P.c[i]).map(c => D.countries[c].n)].join(' ')) + ' ';
+        if (words.every(w => all.includes(' ' + w))) rank.set(i, words.some(w => nameParts(i).includes(w)) ? 1 : 3); }
+    }
+    const tight = q.replace(/ /g, '');
+    if (!rank.size && tight.length >= 4) for (let i = 0; i < N; i++) if (P.nn[i].replace(/ /g, '').includes(tight)) rank.set(i, 3);      // "montblanc"
+    if (!rank.size && tight.length >= 4) {          // typing errors
+      const max = tight.length >= 8 ? 2 : 1;
+      for (let i = 0; i < N; i++) { let best = 9; for (const n of nameParts(i)) { best = Math.min(best, typos(tight, n.replace(/ /g, ''), max)); if (n.includes(' ')) for (const w of n.split(' ')) if (w.length >= 4) best = Math.min(best, typos(tight, w, max) + .5); } if (best <= max + .5) rank.set(i, best); }
+      similar = rank.size > 0;
+    }
+  }
+  return lastSearch = { q, rank, similar };
+}
+const byMatch = rank => (a, b) => { const P = D.peaks; return rank.get(a) - rank.get(b) || (P.k[b] & 32) - (P.k[a] & 32) || (P.e[b] ?? -1) - (P.e[a] ?? -1); };
+const suggest = (text, n) => { const { rank } = searchPeaks(text); return [...rank.keys()].sort(byMatch(rank)).slice(0, n); };
+const aliasText = i => { const al = aliasOf.get(i); if (!al || !lastSearch || !lastSearch.q) return ''; return al.find(a => fold(a).includes(lastSearch.q)) || ''; };
 const slug = i => (norm(D.peaks.n[i]).replace(/[^a-z0-9]+/g, '-').slice(0, 60).replace(/^-+|-+$/g, '') || 'gipfel') + '-' + D.peaks.id[i];
 const peakUrl = i => ROOT + 'gipfel/' + slug(i) + '.html';
 
@@ -64,10 +119,11 @@ function fillStates() {
   fillSelect($('state'), ss.map(x => [x[0], `${x[1]}${c === '' ? ' · ' + D.countries[x[2]].c : ''} (${fmt.format(x[3])})`]), 'Alle');
   if ([...$('state').options].some(o => o.value === prev)) $('state').value = prev;
 }
+let sortChosen = false;
 function has(v, t) { return Array.isArray(v) ? v.includes(t) : v === t; }
 function apply() {
   const P = D.peaks;
-  const q = norm($('q').value.trim());
+  const found = searchPeaks($('q').value), q = found.q, typed = $('q').value.trim();
   const hmin = $('hmin').value === '' ? null : +$('hmin').value;
   const hmax = $('hmax').value === '' ? null : +$('hmax').value;
   const c = $('country').value === '' ? null : +$('country').value;
@@ -87,18 +143,22 @@ function apply() {
     if (s != null && !has(P.s[i], s)) continue;
     if (g != null && !has(P.g[i], g)) continue;
     if (kind !== '' && (kind === 'none' ? (P.k[i] & 31) !== 0 : !(P.k[i] & (1 << +kind)))) continue;
-    if (q && !P.nn[i].includes(q)) continue;
+    if (typed && !found.rank.has(i)) continue;
     out.push(i);
   }
+  // with a name typed in, the best matches come first unless another order was chosen
+  const rel = $('sort').querySelector('[value=rel]'); rel.hidden = rel.disabled = !typed;
+  if (typed && $('sort').value === 'hd' && !sortChosen) $('sort').value = 'rel'; else if (!typed && $('sort').value === 'rel') $('sort').value = 'hd';
   const sort = $('sort').value;
-  if (sort === 'near' && me) out.sort((a, b) => distKm[a] - distKm[b]);
+  if (sort === 'rel') out.sort(byMatch(found.rank)); else if (sort === 'near' && me) out.sort((a, b) => distKm[a] - distKm[b]);
   else if (sort === 'hd' || sort === 'near') out.sort((a, b) => (P.e[b] ?? -1) - (P.e[a] ?? -1));
   else if (sort === 'ha') out.sort((a, b) => (P.e[a] ?? 1e9) - (P.e[b] ?? 1e9));
   else { const col = new Intl.Collator('de'); out.sort((a, b) => col.compare(P.n[a], P.n[b])); }
   idx = out;
+  $('similar').hidden = !(typed && found.similar && out.length);
   $('count').textContent = fmt.format(out.length) + (out.length === N ? '' : ' von ' + fmt.format(N));
   $('fdone').textContent = out.length ? `${fmt.format(out.length)} Gipfel anzeigen` : 'Keine Gipfel – Filter anpassen';
-  $('reset').hidden = !(q || hmin != null || hmax != null || c != null || s != null || g != null || kind !== '' || bk || rad != null);
+  $('reset').hidden = !(typed || hmin != null || hmax != null || c != null || s != null || g != null || kind !== '' || bk || rad != null);
   const nAct = [hmin != null || hmax != null, c != null, s != null, g != null, kind !== '', !!bk, rad != null].filter(Boolean).length;
   $('fcount').hidden = !nAct; $('fcount').textContent = nAct;
   [...$('bands').children].forEach(btn => {
@@ -122,19 +182,22 @@ function placeNames(i) {
   const P = D.peaks;
   const g = arr(P.g[i]).map(x => D.groups[x].n).join(' / ');
   const s = arr(P.s[i]).map(x => D.states[x].n).join(' / ');
-  const c = arr(P.c[i]).map(x => D.countries[x].c).join('/');
+  const c = arr(P.c[i]).map(x => D.countries[x].n).join(' / ');
   return { g, s, c };
 }
 function renderList() {
   const list = $('list'), spacer = $('spacer');
   spacer.style.height = idx.length * ROW + 'px';
-  if (!idx.length) { spacer.innerHTML = '<div class="empty">Kein Gipfel passt zu diesen Filtern. Erweitere den Höhenbereich oder setze die Filter zurück.</div>'; return; }
+  if (!idx.length) {
+    const typed = $('q').value.trim(), other = !$('fcount').hidden, lowHigh = $('hmin').value !== '' && $('hmax').value !== '' && +$('hmin').value > +$('hmax').value;
+    spacer.innerHTML = `<div class="empty">${lowHigh ? 'Die Mindesthöhe liegt über der Maximalhöhe. Tausche die beiden Werte.' : typed && !searchPeaks(typed).rank.size ? `Kein Gipfel mit dem Namen „${esc(typed)}“ gefunden. Prüfe die Schreibweise oder gib nur einen Teil des Namens ein. Erfasst sind nur Gipfel in den Alpen.`
+      : other ? 'Kein Gipfel passt zu diesen Filtern. Ändere einen Filter oder setze sie zurück.' : 'Kein Gipfel gefunden.'}</div>`; return; }
   const top = list.scrollTop, h = list.clientHeight || 600;
   const from = Math.max(0, Math.floor(top / ROW) - 6), to = Math.min(idx.length, Math.ceil((top + h) / ROW) + 6);
-  const P = D.peaks; let html = '';
+  const P = D.peaks, typedQ = !!$('q').value.trim(); let html = '';
   for (let k = from; k < to; k++) {
     const i = idx[k], e = P.e[i], pl = placeNames(i);
-    const subl = [me ? km(distKm[i]) : '', pl.g, pl.s || pl.c].filter(Boolean).join(' · ') || '–';
+    const subl = [me ? km(distKm[i]) : '', typedQ ? aliasText(i) : '', pl.g, pl.s || pl.c].filter(Boolean).join(' · ') || '–';
     const mk = book.done[P.id[i]] != null ? '<span class="mk done" title="Bestiegen">✓</span>' : book.wish[P.id[i]] ? '<span class="mk" title="Wunschliste">☆</span>' : '';
     html += `<button type="button" class="row${i === selected ? ' sel' : ''}" data-i="${i}" style="top:${k * ROW}px">` +
       `<span class="dot" style="background:${colorOf(e)}"></span>` +
@@ -238,61 +301,56 @@ function routesHostedHtml(i, d) {
   if (d.fw) out += `<p class="note fw"><b>Fernwanderwege über den Gipfel:</b> ${d.fw.map(esc).join(' · ')}. Sie führen nur hier vorbei und sind deshalb nicht als Aufstieg aufgeführt.</p>`;
   return out;
 }
-/* ---------- trails on the map (fetched live from OpenStreetMap via Overpass) ---------- */
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+/* ---------- paths around the summits: our own files in data/w, built from OpenStreetMap by scripts/build_ways.py ---------- */
+const WAY_KINDS = ['path', 'footway', 'track', 'via_ferrata', 'steps', 'bridleway', 'pedestrian', 'service', 'unclassified', 'residential', 'living_street', 'tertiary', 'secondary', 'primary'];
 const SAC = { strolling: 1, hiking: 1, mountain_hiking: 2, demanding_mountain_hiking: 3, alpine_hiking: 4, demanding_alpine_hiking: 5, difficult_alpine_hiking: 6 };
+const SAC_NAME = ['', 'hiking', 'mountain_hiking', 'demanding_mountain_hiking', 'alpine_hiking', 'demanding_alpine_hiking', 'difficult_alpine_hiking'];
 const trailCache = new Map();
 let trailLayer, hiLayer, trailsFor = -1, hiFor = -1;
-async function overpass(query) {
-  for (const ep of OVERPASS) {
-    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
-    try {
-      const r = await fetch(ep, { method: 'POST', body: 'data=' + encodeURIComponent(query), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
-      if (r.ok) { const j = await r.json(); if (!/error/i.test(j.remark || '')) return j; }
-    } catch (err) { /* try the next server */ } finally { clearTimeout(timer); }
+function decodeLine(s) {                            // encoded polyline, 5 decimals
+  const ll = []; let k = 0, la = 0, lo = 0;
+  const next = () => { let r = 0, sh = 0, b; do { b = s.charCodeAt(k++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); return r & 1 ? ~(r >> 1) : r >> 1; };
+  while (k < s.length) { la += next(); lo += next(); ll.push([la / 1e5, lo / 1e5]); }
+  return ll;
+}
+const wayTileXY = (la, lo) => { const n = 2 ** 11, s = Math.sin(la * Math.PI / 180); return [Math.floor((lo + 180) / 360 * n), Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n)]; };
+function wayTilesNear([la, lo], m) {                // names of the tiles within m metres of a point
+  const dy = m / 111200, dx = dy / Math.cos(la * Math.PI / 180), [x0, y0] = wayTileXY(la + dy, lo - dx), [x1, y1] = wayTileXY(la - dy, lo + dx), out = [];
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push(x + '-' + y);
+  return out;
+}
+const wayTiles = new Map();
+function wayTile(key) {
+  if (!wayTiles.has(key)) {
+    const p = fetch(ROOT + 'data/w/' + key + '.json').then(async r => {
+      if (r.status === 404) return { ways: [], parks: [], rels: new Map() };      // no summit near this tile
+      if (!r.ok) throw new Error(r.status);
+      const t = await r.json();
+      const ways = t.w.map(([id, k, grade, vf, fl, nm, line]) => ({ id, h: WAY_KINDS[k], grade, vf, fer: !!(fl & 1), marked: !!(fl & 2), name: t.n[nm], ll: decodeLine(line) }));
+      return { ways, parks: t.p.map(([nm, la, lo]) => ({ name: t.n[nm], p: [la, lo], kind: 0 })), rels: new Map(Object.entries(t.r).map(([rel, [ix, tiles]]) => [+rel, { ids: ix.map(x => ways[x].id), tiles: tiles.split(' ') }])) };
+    });
+    wayTiles.set(key, p); p.catch(() => wayTiles.delete(key));
+    if (wayTiles.size > 40) wayTiles.delete(wayTiles.keys().next().value);          // keep the memory of phones free
   }
-  throw new Error('overpass');
+  return wayTiles.get(key);
 }
-const QLEVER = 'https://qlever.dev/api/osm-planet';
-const QPFX = 'PREFIX osmkey: <https://www.openstreetmap.org/wiki/Key:> PREFIX osmnode: <https://www.openstreetmap.org/node/> PREFIX osmrel: <https://www.openstreetmap.org/relation/> ' +
-  'PREFIX geo: <http://www.opengis.net/ont/geosparql#> PREFIX ogc: <http://www.opengis.net/rdf#> PREFIX qlss: <https://qlever.cs.uni-freiburg.de/spatialSearch/> ';
-const WAYS = '?w osmkey:highway ?h ; geo:hasGeometry/geo:asWKT ?g . FILTER(?h = "path" || ?h = "footway" || ?h = "track" || ?h = "via_ferrata" || ?h = "steps")';
-// paths within `dist` metres of a summit; candidates are the paths of the districts and municipalities the summit lies in
-const nearQuery = (id, dist, select, payload, inner) => `SELECT DISTINCT ${select} WHERE { osmnode:${id} geo:hasGeometry/geo:asWKT ?pg . ` +
-  `SERVICE qlss: { _:c qlss:algorithm qlss:libspatialjoin ; qlss:joinType qlss:within-dist ; qlss:maxDistance ${dist} ; qlss:left ?pg ; qlss:right ?g ; qlss:payload ${payload} . { ${inner} } } }`;
-const inDistricts = id => `?m ogc:sfIntersects osmnode:${id} ; osmkey:boundary "administrative" ; osmkey:admin_level ?l . FILTER(?l >= 6) ?m ogc:sfIntersects ?w . `;
-async function qlever(query, tries = 3) {           // rows of a SPARQL result, values unquoted
-  for (let k = 1; ; k++) {
-    try { return await qleverOnce(query); }
-    catch (err) { if (k >= tries || !/^(429|502|503|504)$/.test(err.message)) throw err; await new Promise(r => setTimeout(r, 1500 * k)); }
-  }
+async function loadWays(keys, rels = []) {          // the tiles, plus those the given routes run through -> { ways, parks, members: route -> Set of way ids }
+  const have = new Map(), get = async ks => { for (const [k, t] of await Promise.all([...new Set(ks)].filter(k => !have.has(k)).map(async k => [k, await wayTile(k)]))) have.set(k, t); };
+  await get(keys);
+  const more = []; have.forEach(t => rels.forEach(r => { const x = t.rels.get(r); if (x) more.push(...x.tiles); }));
+  await get(more.slice(0, 200).filter((k, i, a) => a.indexOf(k) === i).slice(0, 24));
+  const ways = new Map(), members = new Map(), parks = [];
+  have.forEach(t => { t.ways.forEach(w => { if (!ways.has(w.id)) ways.set(w.id, w); }); parks.push(...t.parks);
+    rels.forEach(r => { const x = t.rels.get(r); if (!x) return; if (!members.has(r)) members.set(r, new Set()); x.ids.forEach(id => members.get(r).add(id)); }); });
+  return { ways: [...ways.values()], parks, members };
 }
-async function qleverOnce(query) {
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 25000);
-  try {
-    const r = await fetch(QLEVER, { method: 'POST', body: 'query=' + encodeURIComponent(QPFX + query), headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'text/tab-separated-values' }, signal: ctl.signal });
-    if (!r.ok) throw new Error(r.status);
-    return (await r.text()).split('\n').slice(1).filter(Boolean).map(line => line.split('\t').map(v => v[0] === '<' ? v.slice(1, -1) : v[0] === '"' ? v.slice(1, v.lastIndexOf('"')) : v));
-  } finally { clearTimeout(timer); }
-}
-const wktLine = wkt => { const ll = []; wkt.replace(/(-?\d+\.?\d*) (-?\d+\.?\d*)/g, (m, lon, lat) => { ll.push([+lat, +lon]); }); return ll; };
-const wayId = iri => +iri.slice(iri.lastIndexOf('/') + 1);
+const nearAny = (ll, pts, m) => { const dy = m / 111200; return pts.some(p => { const dx = dy / Math.cos(p[0] * Math.PI / 180); return ll.some(q => Math.abs(q[0] - p[0]) < dy && Math.abs(q[1] - p[1]) < dx && metres(p, q) < m); }); };
 function trailMsg(text) { const el = $('tmsg'); el.hidden = !text; el.textContent = text; }
 function clearTrails() { trailsFor = -1; if (trailLayer) { trailLayer.clearLayers(); showAllTrails(); } if ($('tlegend')) { trailMsg(''); $('tlegend').hidden = true; } }
-async function fetchTrails(i) {                     // -> { ways: [{ id, t: tags, ll }], marked: Set of way ids, or null while still loading }
-  const P = D.peaks, id = P.id[i];
-  let empty = false;
-  try {
-    const rows = await qlever(nearQuery(id, 2000, '?w ?h ?sac ?vf ?name ?g', '?w , ?h , ?sac , ?vf , ?name',
-      inDistricts(id) + WAYS + ' OPTIONAL { ?w osmkey:sac_scale ?sac } OPTIONAL { ?w osmkey:via_ferrata_scale ?vf } OPTIONAL { ?w osmkey:name ?name }'));
-    if (rows.length) return { marked: null, ways: rows.map(r => ({ id: wayId(r[0]), t: { highway: r[1], sac_scale: r[2], via_ferrata_scale: r[3], name: r[4] }, ll: wktLine(r[5]) })) };
-    empty = true;
-  } catch (err) { /* fall through to the second source */ }
-  try {
-    const d = await overpass(`[out:json][timeout:20];way(around:2000,${P.la[i]},${P.lo[i]})[highway~"^(path|footway|track|via_ferrata|steps)$"]->.w;.w out tags geom qt;` +
-      `rel(bw.w)[type=route][route~"^(hiking|foot)$"];way(r)->.rw;way.w.rw;out ids qt;`);
-    return { marked: new Set(d.elements.filter(e => !e.geometry).map(e => e.id)), ways: d.elements.filter(e => e.geometry).map(e => ({ id: e.id, t: e.tags || {}, ll: e.geometry.map(p => [p.lat, p.lon]) })) };
-  } catch (err) { if (empty) return { marked: new Set(), ways: [] }; throw err; }
+async function fetchTrails(i) {                     // -> { ways: [{ id, t: tags, ll }], marked: Set of way ids }
+  const top = [D.peaks.la[i], D.peaks.lo[i]], { ways } = await loadWays(wayTilesNear(top, 2000));
+  const near = ways.filter(w => WAY_KINDS.indexOf(w.h) < 5 && nearAny(w.ll, [top], 2000));
+  return { marked: new Set(near.filter(w => w.marked).map(w => w.id)), ways: near.map(w => ({ id: w.id, t: { highway: w.h, sac_scale: SAC_NAME[w.grade], via_ferrata_scale: w.vf, name: w.name }, ll: w.ll })) };
 }
 function drawTrails(data) {
   trailLayer.clearLayers();
@@ -326,28 +384,14 @@ async function loadTrails(i) {
   const current = () => trailsFor === i && selected === i;
   if (!current()) return;
   drawTrails(data);
-  if (!data.marked && data.ways.length) {            // second, slower step: which of these paths carry a signposted route
-    const id = D.peaks.id[i];
-    try {
-      const rows = await qlever(nearQuery(id, 2000, '?w', '?w', inDistricts(id) + WAYS + ' ?rm osmrel:member_id ?w . ?r osmrel:member ?rm ; osmkey:route ?rt . FILTER(?rt = "hiking" || ?rt = "foot")'));
-      data.marked = new Set(rows.map(r => wayId(r[0])));
-    } catch (err) { data.marked = new Set(); }
-    if (current()) drawTrails(data);
-  }
 }
 async function showRouteOnMap(rel, btn) {
   const i = selected; if (i < 0 || !map) return;
   const P = D.peaks, la = P.la[i], lo = P.lo[i];
   btn.disabled = true; btn.textContent = 'Lädt …';
   try {
-    let ll = [];
-    try {
-      ll = (await qlever(nearQuery(P.id[i], 15000, '?w ?g', '?w', `osmrel:${+rel} osmrel:member ?m . ?m osmrel:member_id ?w . ?w geo:hasGeometry/geo:asWKT ?g`))).map(r => wktLine(r[1])).filter(l => l.length > 1);
-    } catch (err) { /* second source below */ }
-    if (!ll.length) {
-      const d = await overpass(`[out:json][timeout:25];rel(${+rel});way(r)(${la - 0.15},${lo - 0.22},${la + 0.15},${lo + 0.22});out geom qt;`);
-      ll = d.elements.filter(e => e.geometry).map(e => e.geometry.map(p => [p.lat, p.lon]));
-    }
+    const t = await loadWays(wayTilesNear([la, lo], 2000), [+rel]), set = t.members.get(+rel) || new Set();
+    const ll = t.ways.filter(w => set.has(w.id)).map(w => w.ll);
     if (!ll.length) throw new Error('empty');
     setView('map'); hiLayer.clearLayers(); hiFor = i;
     if (map.hasLayer(trailLayer)) map.removeLayer(trailLayer);      // only this route
@@ -361,32 +405,16 @@ async function showRouteOnMap(rel, btn) {
 /* ---------- ascents from the car park: routed in the browser on the OpenStreetMap path network around the summit ---------- */
 const NET_H = ['path', 'footway', 'track', 'via_ferrata', 'steps', 'bridleway', 'pedestrian', 'service', 'unclassified', 'residential', 'living_street', 'tertiary', 'secondary', 'primary'];
 const ROADF = { service: 1.3, unclassified: 1.3, residential: 1.3, living_street: 1.2, tertiary: 2.5, secondary: 5, primary: 8, gap: 3 };   // cost factors per metre
-const inAreas = (id, ar, v) => ar ? `VALUES ?m { ${ar.map(a => 'osmrel:' + a).join(' ')} } ?m ogc:sfIntersects ${v} . ` : inDistricts(id).replace(/\?w \. $/, v + ' . ');
-const atPoints = pts => `VALUES ?pg { ${pts.map(p => `"POINT(${p[1].toFixed(6)} ${p[0].toFixed(6)})"^^geo:wktLiteral`).join(' ')} } `;
-const nearPts = (pts, dist, select, payload, inner) => `SELECT DISTINCT ${select} WHERE { ${atPoints(pts)}` +
-  `SERVICE qlss: { _:c qlss:algorithm qlss:libspatialjoin ; qlss:joinType qlss:within-dist ; qlss:maxDistance ${dist} ; qlss:left ?pg ; qlss:right ?g ; qlss:payload ${payload} . { ${inner} } } }`;
-const NET_SEL = ['?w ?h ?sac ?vf ?name ?foot ?g', '?w , ?h , ?sac , ?vf , ?name , ?foot'];
-const netInner = (id, ar) => inAreas(id, ar, '?w') + `?w osmkey:highway ?h ; geo:hasGeometry/geo:asWKT ?g . FILTER(${NET_H.map(h => `?h = "${h}"`).join(' || ')}) ` +
-  'OPTIONAL { ?w osmkey:sac_scale ?sac } OPTIONAL { ?w osmkey:via_ferrata_scale ?vf } OPTIONAL { ?w osmkey:name ?name } OPTIONAL { ?w osmkey:foot ?foot }';
-const PARK_SEL = ['?p ?name ?access ?g', '?p , ?name , ?access'];
-const parkInner = (id, ar) => inAreas(id, ar, '?p') + '?p osmkey:amenity "parking" ; geo:hasGeometry/geo:asWKT ?g . OPTIONAL { ?p osmkey:name ?name } OPTIONAL { ?p osmkey:access ?access }';
-const netQuery = (id, dist, ar) => nearQuery(id, dist, ...NET_SEL, netInner(id, ar));
-const parkQuery = (id, dist, ar) => nearQuery(id, dist, ...PARK_SEL, parkInner(id, ar));
-const memberQuery = rels => `SELECT ?r ?w ?g WHERE { VALUES ?r { ${rels.map(r => 'osmrel:' + (+r)).join(' ')} } ?r osmrel:member ?m . ?m osmrel:member_id ?w . ?w geo:hasGeometry/geo:asWKT ?g }`;
 function metres(a, b) {
   const k = Math.PI / 180, x = (b[1] - a[1]) * k * Math.cos((a[0] + b[0]) / 2 * k), y = (b[0] - a[0]) * k;
   return Math.hypot(x, y) * 6371000;
 }
-function buildNet(rows) {
-  const ids = new Map(), pts = [], adj = [], ways = [], seen = new Set();
+function buildNet(list) {
+  const ids = new Map(), pts = [], adj = [], ways = [];
   const vert = p => { const k = p[0] + ',' + p[1]; let x = ids.get(k); if (x === undefined) { x = pts.length; ids.set(k, x); pts.push(p); adj.push([]); } return x; };
-  for (const [w, h, sac, vf, name, foot, g] of rows) {
-    if (seen.has(w) || foot === 'no' || foot === 'private' || !/LINESTRING/.test(g)) continue;
-    seen.add(w);
-    const ll = wktLine(g); if (ll.length < 2) continue;
-    const grade = Math.max(0, ...(sac || '').split(';').map(s => SAC[s.trim()] || 0));
-    const fer = h === 'via_ferrata' || /^[0-6][+-]?$/.test(vf || '');
-    const wi = ways.length, way = { id: wayId(w), h, grade, vf: fer && /^[0-6][+-]?$/.test(vf || '') ? vf : '', fer, name: name || '', len: 0 };
+  for (const w of list) {
+    const ll = w.ll; if (ll.length < 2) continue;
+    const wi = ways.length, way = { id: w.id, h: w.h, grade: w.grade, vf: w.vf, fer: w.fer, name: w.name, len: 0 };
     ways.push(way);
     let a = vert(ll[0]);
     for (let k = 1; k < ll.length; k++) {
@@ -424,6 +452,7 @@ function dijkstra(net, s, factor) {               // factor(way) -> cost per met
   const f = net.ways.map(factor), hk = [], hv = [];
   const push = (k, v) => { let i = hk.length; hk.push(k); hv.push(v); while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= k) break; hk[i] = hk[p]; hv[i] = hv[p]; i = p; } hk[i] = k; hv[i] = v; };
   const pop = () => { const v = hv[0], k = hk.pop(), x = hv.pop(); let i = 0; const m = hk.length; if (m) { while (true) { let c = 2 * i + 1; if (c >= m) break; if (c + 1 < m && hk[c + 1] < hk[c]) c++; if (hk[c] >= k) break; hk[i] = hk[c]; hv[i] = hv[c]; i = c; } hk[i] = k; hv[i] = x; } return v; };
+  if (s < 0) return { dist, prev, via };          // nothing near enough to start from
   dist[s] = 0; push(0, s);
   while (hk.length) {
     const k0 = hk[0], u = pop(); if (k0 > dist[u]) continue;
@@ -499,9 +528,11 @@ function renderAscents(i, d, r) {
   const intro = onlyZu ? (r.why === 'noway' ? 'In OpenStreetMap führt kein Weg bis zum Gipfel. ' : r.why === 'nopark' ? 'In der Nähe ist kein Parkplatz mit Weg zum Gipfel erfasst. ' : 'Die Wege am Gipfel sind in OpenStreetMap nicht durchgehend bis ins Tal eingetragen. ') +
     'Der letzte Teil geht über Fels, Gletscher oder Kletterei. Hier ist der Zustieg bis zum letzten eingezeichneten Punkt:' : 'Tippe einen Aufstieg an, um nur ihn auf der Karte und sein Höhenprofil zu sehen.';
   box.innerHTML = `<p class="note">${intro}</p><ul class="asc">` + r.list.map((x, k) => {
-    const diff = gradeLabel(x.cat, x.grade, x.vf);
+    const diff = gradeLabel(x.cat, x.grade, x.vf) || (x.type === 'zu' ? '' : 'Schwierigkeit in OpenStreetMap nicht angegeben');
     const sub = [x.type === 'rel' ? 'markierte Route' : '', x.easiest || x.type === 'normal' ? 'leichtester gefundener Weg' : '', x.via.length ? 'über ' + x.via.join(', ') : ''].filter(Boolean).join(' · ');
-    const warn = x.type === 'zu' ? `<small class="zuwarn">⚠️ Danach kein eingezeichneter Weg: noch etwa ${fmt.format(x.gapM)} m Luftlinie${x.gapH ? ` und ${fmt.format(x.gapH)} Hm` : ''} bis zum Gipfel über Fels, Gletscher oder Kletterei. Nur mit Erfahrung, Ausrüstung oder Bergführer.</small>` : '';
+    const warn = x.type === 'zu' ? `<small class="zuwarn">⚠️ Danach kein eingezeichneter Weg: noch etwa ${fmt.format(x.gapM)} m Luftlinie${x.gapH ? ` und ${fmt.format(x.gapH)} Hm` : ''} bis zum Gipfel über Fels, Gletscher oder Kletterei. Nur mit Erfahrung, Ausrüstung oder Bergführer.</small>`
+      : x.climbs ? '<small class="zuwarn">⚠️ Bekannt sind hier nur Hochtouren und Klettereien. Sieh dir vorher die Routen weiter unten an.</small>'
+      : x.endM ? `<small class="zuwarn">⚠️ Der eingezeichnete Weg endet etwa ${x.endM} m vor dem Gipfel. Das letzte Stück ist weglos und kann schwieriger sein.</small>` : '';
     return `<li><button type="button" class="ascpick" data-key="a:${k}" aria-pressed="false"><span class="ascrow"><span class="kb ${x.type === 'zu' ? 'kzu' : 'k' + x.cat}">${x.type === 'zu' ? 'Zustieg' : KINDS[x.cat]}</span><b>${esc(ascTitle(x))}</b></span>` +
       (sub ? `<small>${esc(sub)}</small>` : '') + `<small>ab ${esc(startName(x.res.park, x.start))}${diff ? ' · ' + diff : ''}</small>` + factsHtml(x) + warn + `</button></li>`;
   }).join('') + `</ul>` + restHtml(r.rest) +
@@ -856,8 +887,7 @@ function openComposer(i0) {                          // share a tour: summit, da
   };
   drawPicked();
   q.oninput = () => {
-    const s = norm(q.value.trim()), hits = [];
-    if (s.length >= 2) for (let k = 0; k < N && hits.length < 6; k++) if (D.peaks.nn[k].includes(s)) hits.push(k);
+    const s = q.value.trim(), hits = s.length >= 2 ? suggest(s, 6) : [];
     res.hidden = s.length < 2;
     res.innerHTML = hits.map(k => { const pl = placeNames(k); return `<button type="button" data-i="${k}"><b>${esc(D.peaks.n[k])}</b><small>${esc([pl.g, pl.s || pl.c].filter(Boolean).join(' · '))}</small><span>${D.peaks.e[k] == null ? '–' : fmt.format(D.peaks.e[k])}</span></button>`; }).join('') || '<p class="note">Kein Gipfel gefunden.</p>';
     res.querySelectorAll('button').forEach(b => { b.onclick = () => { const k = +b.dataset.i; if (!picked.some(p => p.i === k) && picked.length < 10) picked.push({ i: k, ok: true }); q.value = ''; res.hidden = true; drawPicked(); q.focus(); }; });
@@ -1097,27 +1127,22 @@ function hutsAlong(ll, top) {                     // named huts on the way (with
   }
   return found.sort((a, b) => a[0] - b[0]).map(x => x[1]);
 }
-const parkRows = (rows, kind = 0) => rows.filter(r => ['', 'yes', 'public', 'permissive', 'customers'].includes(r[2] || '')).map(r => {
-  const ll = wktLine(r[3]); return { name: r[1] || '', p: ll.reduce((s, p) => [s[0] + p[0] / ll.length, s[1] + p[1] / ll.length], [0, 0]), kind };
-});
 async function computeAscents(i, d) {
   const P = D.peaks, id = P.id[i], top = [P.la[i], P.lo[i]];
   const near = d.pk && d.pk[0] ? d.pk[0][1] : 5;
-  const dist = Math.round(Math.min(d.ar ? 6.5 : 11, Math.max(6, near + 2.5)) * 1000);
-  const rels = (d.rt || []).map(r => r[0]);
-  let rows = await qlever(netQuery(id, dist, d.ar));                     // one after the other: QLever refuses bursts
-  let prow = await qlever(parkQuery(id, dist, d.ar)).catch(() => []);
-  const mrows = rels.length ? await qlever(memberQuery(rels)).catch(() => []) : [];
-  const members = new Map(), relRows = [];
-  for (const [r, w, g] of mrows) {
-    if (!/\/way\//.test(w)) continue;
-    const k = wayId(r); if (!members.has(k)) members.set(k, new Set()); members.get(k).add(wayId(w));
-    relRows.push([w, 'path', '', '', '', '', g]);    // the whole route, also where it leaves the loaded area
-  }
-  let net = buildNet(rows.concat(relRows));
+  const dist = Math.round(Math.min(11, Math.max(6, near + 2.5)) * 1000);       // scripts/build_ways.py covers the same distance
+  const rels = (d.rt || []).map(r => +r[0]), rtOf = new Map((d.rt || []).map(r => [+r[0], r]));
+  let area = await loadWays(wayTilesNear(top, dist), rels);
+  const members = area.members, onRoute = id => { for (const s of members.values()) if (s.has(id)) return true; return false; };
+  const pick = (pts, m) => area.ways.filter(w => nearAny(w.ll, pts, m));
+  const chosen = new Map(), add = ws => ws.forEach(w => { if (!chosen.has(w.id)) chosen.set(w.id, w); });
+  add(pick([top], dist)); add(area.ways.filter(w => onRoute(w.id)));
+  const carParks = new Map(), addParks = ps => ps.forEach(p => carParks.set(p.p.join(), p));
+  addParks(area.parks.filter(p => metres(p.p, top) < dist));
+  let net = buildNet([...chosen.values()]);
   if (!net.pts.length) return { list: [], why: 'noway' };
   // where do the marked routes and via ferratas begin? Far from the summit, load paths and car parks there too
-  const relStart = rel => { let best = null, bd = 0; net.ways.forEach((w, wi) => { if (!members.get(rel).has(w.id)) return; });
+  const relStart = rel => { let best = null, bd = 0;
     for (let v = 0; v < net.pts.length; v++) { const a = net.adj[v]; for (let j = 1; j < a.length; j += 3) if (members.get(rel).has(net.ways[a[j]].id)) { const dd = metres(net.pts[v], top); if (dd > bd) { bd = dd; best = v; } break; } }
     return best; };
   const ends = [];
@@ -1125,13 +1150,15 @@ async function computeAscents(i, d) {
   for (const g of ferGroups(net)) if (g.len >= 150) { let bv = null, bd = 0; g.verts.forEach(v => { const dd = metres(net.pts[v], top); if (dd > bd) { bd = dd; bv = v; } }); if (bd > 2500) ends.push(net.pts[bv]); }
   if (ends.length) {
     const pts = ends.slice(0, 8);
-    rows = rows.concat(await qlever(nearPts(pts, 3500, ...NET_SEL, netInner(id, d.ar))).catch(() => []));
-    prow = prow.concat(await qlever(nearPts(pts, 3500, ...PARK_SEL, parkInner(id, d.ar))).catch(() => []));
-    net = buildNet(rows.concat(relRows));
+    area = await loadWays(pts.flatMap(p => wayTilesNear(p, 3500)));
+    add(pick(pts, 3500)); addParks(area.parks.filter(p => pts.some(q => metres(p.p, q) < 3500)));
+    net = buildNet([...chosen.values()]);
   }
-  const [sv, sd] = nearestVert(net, top), noSummit = sd > 250;   // no path reaches the summit: only an approach to the last mapped point
+  // no path reaches the summit: only an approach to the last mapped point. Where climbs and high alpine routes are known, the last
+  // metres without a path are climbing (e.g. the Große Zinne), so a much smaller gap counts there
+  const climbs = (d.cc || []).some(c => c[2] === 1), [sv, sd] = nearestVert(net, top), noSummit = sd > 250 || (sd > 50 && climbs && !(d.ap || []).length && !(d.rt || []).length);
   // starting points: public car parks (centre of the area), else the stored ones, else stops
-  let starts = parkRows(prow);
+  let starts = [...carParks.values()];
   if (!starts.length) starts = (d.pk || []).map(s => ({ name: s[0], p: [s[2], s[3]], kind: 0 }));
   if (!starts.length) starts = (d.st || []).map(s => ({ name: s[0], p: [s[2], s[3]], kind: s[4] }));
   const parks = [], usedV = new Set();
@@ -1236,11 +1263,15 @@ async function computeAscents(i, d) {
   for (const x of list) {
     const r = x.res, ll = [x.res.park.p, ...r.verts.map(v => net.pts[v])];
     if (sd > 5 && x.type !== 'zu') ll.push(top);
+    if (sd > 50 && x.type !== 'zu') x.endM = Math.round(sd / 10) * 10;
     x.ll = ll; x.km = ll.reduce((s, p, k) => k ? s + metres(ll[k - 1], p) : 0, 0) / 1000;
     let grade = 0, vf = '', fer = false; const names = {};
     x.fer = r.wl.map((wi, k) => net.ways[wi].fer && !shortFer.has(wi) ? [net.pts[r.verts[k]], net.pts[r.verts[k + 1]]] : null).filter(Boolean);
-    r.wl.forEach(wi => { const w = net.ways[wi]; if (!ROADF[w.h]) grade = Math.max(grade, w.grade); if (w.fer && !shortFer.has(wi)) { fer = true; if (w.vf > vf) vf = w.vf; } if (w.name && !/^(tertiary|secondary|primary)$/.test(w.h)) names[w.name] = (names[w.name] || 0) + w.len; });
+    r.wl.forEach(wi => { const w = net.ways[wi]; if (!ROADF[w.h]) grade = Math.max(grade, w.grade); if (w.fer && !shortFer.has(wi)) { fer = true; if (w.vf > vf) vf = w.vf; } if (w.name && !shortFer.has(wi) && !/^(tertiary|secondary|primary)$/.test(w.h)) names[w.name] = (names[w.name] || 0) + w.len; });
     x.grade = grade; x.vf = vf; x.cat = fer ? 2 : grade >= 4 ? 1 : 0;
+    const known = x.type === 'rel' && rtOf.get(x.rel);          // never easier than what is recorded for this route
+    if (known) { x.cat = Math.max(x.cat, known[2]); x.grade = Math.max(x.grade, +known[3] || 0); if (String(known[4] || '') > x.vf) x.vf = String(known[4]); }
+    if (x.type !== 'zu' && !x.cat && !x.grade && climbs && !(d.cc || []).some(c => c[2] === 0)) { x.cat = 1; x.climbs = true; }   // no difficulty in OSM, and only climbs are known here
     const ways = Object.keys(names).sort((a, b) => names[b] - names[a]).filter(n => n !== x.name), huts = hutsAlong(ll, top);
     if (!x.name) x.name = huts.length ? 'Über ' + huts.slice(0, 2).join(' und ') : ways.length ? 'Über ' + ways.shift() : 'Normalweg';
     x.via = (x.name.startsWith('Über ') ? (huts.length > 2 ? huts.slice(2) : ways) : huts.length ? huts : ways).filter(n => !x.name.includes(n)).slice(0, 2);
@@ -1310,7 +1341,7 @@ function showDetail(i, fromMap, noPush) {
   $('bookpanel').hidden = true;
   if (HOSTED) {
     if (!noPush && location.pathname !== peakUrl(i)) history.pushState({ p: D.peaks.id[i] }, '', peakUrl(i));
-    document.title = `${D.peaks.n[i]}${D.peaks.e[i] != null ? ' (' + fmt.format(D.peaks.e[i]) + ' m)' : ''} – Alpengipfel`;
+    document.title = peakTitle(i);
   }
   const box = $('detail');
   box.innerHTML = `<button class="back" id="back" type="button">← Zur Liste</button><div><h2 tabindex="-1" id="dtitle">${esc(D.peaks.n[i])}</h2></div><p class="note" id="dload" role="status">Angaben werden geladen …</p>`;
@@ -1519,7 +1550,7 @@ async function loadWeather(i) {
       `<span class="wxm">${WMO[d.weather_code[k]] || '–'}${warn.map(w => `<em class="warn">${w}</em>`).join('')}<small>${precip}${snow ? ' · ' + n1(snow) + ' cm Neuschnee' : ''}</small></span>` +
       `<span class="temp">${n0(d.temperature_2m_min[k])} / ${n0(d.temperature_2m_max[k])} °C<small>${gust != null ? 'Böen ' + n0(gust) : 'Wind ' + n0(d.wind_speed_10m_max[k])} km/h</small></span></summary>` +
       `<p class="wxf">${facts.join(' · ')}</p>` +
-      `<div class="wxscroll"><table class="wxh"><thead><tr><th>Zeit</th><th>Wetter</th><th>Temp.</th><th>Wind km/h</th><th>Niederschlag</th><th>Wolken</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+      `<div class="wxscroll"><table class="wxh"><thead><tr><th>Zeit</th><th>Wetter</th><th>Temp.</th><th>Wind km/h</th><th>Nieder&shy;schlag</th><th>Wolken</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
   }).join('');
   const body = $('wxbody'); body.className = '';
   const savedNote = data.saved ? `<p class="offok">📴 Offline: gespeicherte Vorhersage vom ${new Date(data.saved).toLocaleString('de-DE', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })} Uhr</p>` : '';
@@ -1535,16 +1566,49 @@ function loadMaplibre() {
   return glLib;
 }
 const BASE_STYLE = 'https://tiles.openfreemap.org/styles/liberty';   // free, also for commercial use; data © OpenStreetMap
+const isDark = () => document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+let baseJson = null;
+function darkColor(c) {                              // the colour a light map colour gets in the dark theme: lightness turned round, calmer
+  const k = darkColor.ctx || (darkColor.ctx = document.createElement('canvas').getContext('2d'));
+  k.fillStyle = '#010203'; k.fillStyle = c; const v = k.fillStyle; if (v === '#010203') return c;
+  let r, g, b, a = 1; if (v[0] === '#') [r, g, b] = [1, 3, 5].map(p => parseInt(v.slice(p, p + 2), 16)); else [r, g, b, a] = v.match(/[\d.]+/g).map(Number);
+  r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn, sat = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  const h = !d ? 0 : mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return `hsla(${Math.round(h * 60)},${Math.round(Math.min(sat, 1) * 38)}%,${Math.round((.1 + (1 - l) * .72) * 100)}%,${a})`;
+}
+const darkPaint = v => typeof v === 'string' ? (/^(#|rgb|hsl)/.test(v) ? darkColor(v) : v) : Array.isArray(v) ? v.map(darkPaint) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, darkPaint(x)])) : v;
+async function mapStyle(flat) {                      // the OpenFreeMap style with German names; on the flat map also with our borders and in the dark theme
+  if (!baseJson) baseJson = fetch(BASE_STYLE).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).catch(err => { baseJson = null; throw err; });
+  const st = JSON.parse(JSON.stringify(await baseJson)), dark = flat && isDark();
+  st.layers.forEach(l => { const t = l.layout && l.layout['text-field']; if (t && JSON.stringify(t).includes('name')) l.layout['text-field'] = ['coalesce', ['get', 'name:de'], ['get', 'name:latin'], ['get', 'name']]; });
+  if (!flat) return st;
+  const own = D.countries.map(c => c.c);
+  st.layers = st.layers.filter(l => l.id !== 'label_state' && l.id !== 'boundary_disputed');
+  st.layers.filter(l => l.id.startsWith('label_country')).forEach(l => { l.filter = ['all', l.filter, ['!', ['in', ['coalesce', ['get', 'iso_a2'], ''], ['literal', own]]]]; });    // these carry our own names
+  const line = cssColors['--map-border'], region = cssColors['--map-region'], halo = dark ? '#0d1211' : '#ffffff';
+  if (dark) st.layers.forEach(l => { if (l.paint) l.paint = darkPaint(l.paint); if (l.type === 'raster') l.paint = { ...l.paint, 'raster-brightness-max': .3, 'raster-saturation': -.5 }; });
+  // zoomed in, the exact borders of the map replace our simplified ones (see bordersFor)
+  const out = [];
+  for (const l of st.layers) {
+    if (l.id !== 'boundary_3' && l.id !== 'boundary_2') { out.push(l); continue; }
+    const land = l.id === 'boundary_2', f = land ? l.filter : ['all', l.filter, ['==', ['get', 'admin_level'], 4]], base = { ...l, minzoom: BORDER_ZOOM - 1, filter: f };
+    out.push({ ...base, id: l.id + '_halo', layout: { 'line-join': 'round' }, paint: { 'line-color': halo, 'line-width': land ? 7 : 6, 'line-opacity': .75 } },
+      { ...base, layout: { 'line-join': 'round' }, paint: land ? { 'line-color': line, 'line-width': 3 } : { 'line-color': region, 'line-width': 2.4, 'line-dasharray': [3.6, 2.2] } });
+  }
+  st.layers = out;
+  return st;
+}
+const BORDER_ZOOM = 10;                              // from this zoom of the flat map on, the borders come from the background map
 const DEM_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 let glueLib = null;
 function loadGlue() {                                // the bridge that lets MapLibre draw the background of the Leaflet map
   if (!glueLib) glueLib = new Promise((ok, fail) => { const s = document.createElement('script'); s.src = ROOT + 'assets/leaflet-maplibre-gl.js'; s.onload = ok; s.onerror = () => { glueLib = null; fail(new Error('load')); }; document.head.appendChild(s); });
   return glueLib;
 }
-function addHillshade(m, strength) {                 // relief shading from the terrain tiles, below the labels
+function addHillshade(m, strength, dark) {                 // relief shading from the terrain tiles, below the labels
   if (!m.getSource('dem')) m.addSource('dem', { type: 'raster-dem', tiles: [DEM_TILES], tileSize: 256, maxzoom: 14, encoding: 'terrarium', attribution: 'Höhendaten: Mapzen Terrain Tiles' });
   const first = m.getStyle().layers.find(l => l.type === 'symbol');
-  m.addLayer({ id: 'hills', type: 'hillshade', source: 'dem', paint: { 'hillshade-exaggeration': strength, 'hillshade-shadow-color': '#3d3328', 'hillshade-highlight-color': '#ffffff' } }, first && first.id);
+  m.addLayer({ id: 'hills', type: 'hillshade', source: 'dem', paint: { 'hillshade-exaggeration': strength, 'hillshade-shadow-color': dark ? '#000000' : '#3d3328', 'hillshade-highlight-color': dark ? '#56625e' : '#ffffff' } }, first && first.id);
 }
 function close3d() { if (gl3d) { gl3d.remove(); gl3d = null; } if ($('view3d')) $('view3d').hidden = true; }
 async function open3d(i) {
@@ -1552,12 +1616,12 @@ async function open3d(i) {
   const P = D.peaks, la = P.la[i], lo = P.lo[i], wrap = $('view3d'), msg = $('v3msg');
   setView('map'); wrap.hidden = false; msg.hidden = false; msg.textContent = '3D-Ansicht wird geladen …';
   const fail = () => { msg.hidden = false; msg.textContent = 'Die 3D-Ansicht lässt sich auf diesem Gerät oder gerade nicht laden. Die flache Karte funktioniert weiter.'; };
-  try { await loadMaplibre(); } catch (err) { return fail(); }
+  let style3d; try { [, style3d] = await Promise.all([loadMaplibre(), mapStyle(false)]); } catch (err) { return fail(); }
   if (gl3d) { gl3d.remove(); gl3d = null; }
   try {
     gl3d = new maplibregl.Map({
       container: 'v3map', center: [lo, la], zoom: 12.6, pitch: 62, bearing: -20, maxPitch: 80, maxZoom: 16, minZoom: 9,
-      style: BASE_STYLE
+      style: style3d
     });
   } catch (err) { return fail(); }
   const m = gl3d;
@@ -1611,7 +1675,7 @@ function route() {                                  // show what the current add
   const um = location.hash.match(/^#nutzer\/(.+)$/);
   const pm = location.hash.match(/^#plan\/([0-9a-f-]{36})$/);
   if (pm) showPlan(pm[1], true); else if (location.hash === '#planen') showPlans(true); else
-  if (um) showUser(decodeURIComponent(um[1]), true); else if (location.hash === '#profil') showProfile(true); else if (location.hash === '#touren') showFeed(true); else if (location.hash === '#karte') { $('bookpanel').hidden = true; setPage(null); } else showHome(true);
+  if (um) showUser(decodeURIComponent(um[1]), true); else if (location.hash === '#profil') showProfile(true); else if (location.hash === '#touren') showFeed(true); else if (location.hash === '#gipfelbuch') showBook(true); else if (location.hash === '#karte') { $('bookpanel').hidden = true; setPage(null); } else showHome(true);
 }
 
 /* ---------- start page and profile: full-width pages above the list and the map ---------- */
@@ -1658,7 +1722,7 @@ function setPage(mode) {
   pageMode = mode; $('page').hidden = !mode; $('app').dataset.page = mode || '';
   markNav();
   if (mode) { $('page').scrollTop = 0; document.title = mode === 'profile' ? 'Profil – Alpengipfel' : mode === 'user' ? 'Bergfreund – Alpengipfel' : mode === 'plan' ? 'Tour planen – Alpengipfel' : mode === 'feed' ? 'Touren der Community – Alpengipfel' : 'Alpengipfel'; }
-  else if (map) setTimeout(() => map.invalidateSize(), 0);
+  else { if (selected < 0) document.title = 'Alpengipfel'; if (map) setTimeout(() => { map.invalidateSize(); if (startBackground) startBackground(); }, 0); }
 }
 const pushUrl = url => { if (HOSTED && location.pathname + location.hash !== url) history.pushState({}, '', url); };
 let explored = false;
@@ -1681,7 +1745,6 @@ function preset(f) {                                 // set the filters for a sh
   $('sort').value = 'hd'; explore(); apply(); setTimeout(fitToFilter, 60);
 }
 let heroCache = null;
-const isDark = () => document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
 function drawHero() {                                // the Alps seen from the north: every summit as a cone, in five bands from far (south) to near (north)
   const cv = $('herocv'); if (!cv) return;
   const r = cv.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1), Wc = Math.round(r.width), Hc = Math.round(r.height);
@@ -1732,6 +1795,8 @@ function drawHero() {                                // the Alps seen from the n
     const i = P.n.indexOf(n); if (i < 0) return;
     const b = heroCache.findIndex(l => l.includes(i)), x = X(P.lo[i]), y = base - Hpx(P.e[i]) * (1 - b * .04);
     c.fillStyle = dark ? 'rgba(230,236,245,.8)' : 'rgba(29,38,35,.75)'; c.fillRect(x - .5, y - 12, 1, 7);
+    c.strokeStyle = dark ? 'rgba(13,24,35,.85)' : 'rgba(238,242,242,.9)'; c.lineWidth = 3.5; c.lineJoin = 'round';
+    c.strokeText(n.split(' / ')[0], Math.max(30, Math.min(Wc - 30, x)), y - 16);
     c.fillText(n.split(' / ')[0], Math.max(30, Math.min(Wc - 30, x)), y - 16);
   });
 }
@@ -1752,10 +1817,21 @@ function peakOfDay(day = potdDay()) {               // the same summit for every
   const P = D.peaks, cand = []; for (let i = 0; i < N; i++) if (P.e[i] >= 1500 && (P.k[i] & 32) && (P.k[i] & 7)) cand.push(i);
   return cand.length ? cand[(day * 7919) % cand.length] : 0;
 }
+const HERO = /*__HERO__*/'';                         // src/hero.html, also written into index.html so that it shows before any script runs
+const heroHtml = (count, name) => HERO.replace('__COUNT__', () => count).replace('__TITLE__', () => name ? `Servus ${esc(name)}, wohin geht es als Nächstes?` : 'Finde deinen nächsten Gipfel in den Alpen');
+let early = null;                                    // what was done on the start page while the summit data was still loading
+function renderEarlyHome() {
+  setPage('home'); if (!$('hq')) $('page').innerHTML = `<div class="home">${heroHtml('Alle benannten Gipfel', '')}</div>`; early = { go: '' };
+  const wait = go => { early.go = go; $('hres').hidden = false; $('hres').innerHTML = '<p class="note" role="status">Gipfeldaten werden geladen …</p>'; };
+  $('hq').oninput = () => { if ($('hq').value.trim()) wait(''); else $('hres').hidden = true; };
+  $('hmap').onclick = () => wait('hmap'); $('hnear').onclick = () => wait('hnear');
+  if ($('hq').value.trim()) wait('');
+}
+const hutCount = () => GEO && GEO.huts ? fmt.format(GEO.huts.length) : '…';
 function renderHome() {
   const P = D.peaks, cnt = fn => { let n = 0; for (let i = 0; i < N; i++) if (fn(i)) n++; return n; };
   const tiles = [
-    ['Viertausender', cnt(i => P.e[i] >= 4000), 'Die höchsten Gipfel der Alpen', { hmin: 4000 }, '--h5'],
+    ['Gipfel über 4000 m', cnt(i => P.e[i] >= 4000), 'Mit Nebengipfeln; offizielle Viertausender: 82', { hmin: 4000 }, '--h5'],
     ['Dreitausender', cnt(i => P.e[i] >= 3000 && P.e[i] < 4000), 'Hochgebirge zwischen 3000 und 4000 m', { hmin: 3000, hmax: 3999 }, '--h3'],
     ['Wandergipfel', cnt(i => P.k[i] & 1), 'Mit Wanderweg bis T3 zum Gipfel', { kind: '0' }, '--tw'],
     ['Klettersteige', cnt(i => P.k[i] & 4), 'Gipfel mit gesichertem Steig', { kind: '2' }, '--tk'],
@@ -1767,14 +1843,9 @@ function renderHome() {
   const feats = [['route', 'Aufstiege vom Parkplatz', 'Mit Höhenprofil, Gehzeit und GPX-Download', 'exp'], ['wx', 'Bergwetter', '7 Tage Vorhersage für die Gipfelhöhe', 'exp'],
     ['book', 'Gipfelbuch', 'Bestiegene Gipfel und Wunschliste, auf allen Geräten', 'book'], ['cube', '3D-Ansicht', 'Jeden Gipfel im Gelände drehen und ansehen', 'exp']];
   $('page').innerHTML = `<div class="home">
-    <section class="hero"><div class="herobg"><canvas id="herocv" aria-hidden="true"></canvas></div><div class="herotxt">
-      <p class="eyebrow">${fmt.format(N)} benannte Gipfel · von Nizza bis Wien</p>
-      <h2>${name ? `Servus ${esc(name)}, wohin geht es als Nächstes?` : 'Finde deinen nächsten Gipfel in den Alpen'}</h2>
-      <p class="lede">Höhe, Aufstieg vom Parkplatz, Bergwetter und dein Gipfelbuch – für jeden Gipfel der Alpen.</p>
-      <div class="hsearch"><input id="hq" type="search" placeholder="Gipfel suchen, z. B. Watzmann" autocomplete="off" aria-label="Gipfel suchen"><div class="hres" id="hres" hidden></div></div>
-      <div class="hact"><button type="button" class="primary" id="hmap">Karte und Liste öffnen</button><button type="button" id="hnear">Gipfel in meiner Nähe</button></div></div></section>
-    <section class="kpis" aria-label="Alpengipfel in Zahlen"><div><b>${fmt.format(N)}</b><span>Gipfel</span></div><div><b>${fmt.format(tiles[0][1])}</b><span>Viertausender</span></div>
-      <div><b>${fmt.format(GEO && GEO.huts ? GEO.huts.length : 0)}</b><span>Hütten</span></div><div><b>${lands.length}</b><span>Länder</span></div></section>
+    ${heroHtml(fmt.format(N) + ' benannte Gipfel', name)}
+    <section class="kpis" aria-label="Alpengipfel in Zahlen"><div><b>${fmt.format(N)}</b><span>Gipfel</span></div><div><b>${fmt.format(tiles[0][1])}</b><span>Gipfel über 4000 m</span></div>
+      <div><b id="khuts">${hutCount()}</b><span>Hütten</span></div><div><b>${lands.length}</b><span>Länder</span></div></section>
     <section class="potd"><div class="potdtxt"><p class="eyebrow">Gipfel des Tages</p><h3>${esc(P.n[pd])}</h3>
       <p class="potdmeta">${P.e[pd] != null ? `<b>${fmt.format(P.e[pd])} m</b>` : ''}${esc([pl.g, pl.s || pl.c].filter(Boolean).join(' · '))}</p>
       <div class="potdk">${kinds.map(k => `<span class="kb k${k}">${KINDS[k]}</span>`).join('')}</div></div>
@@ -1802,10 +1873,9 @@ function renderHome() {
   $('page').querySelectorAll('.toplist button').forEach(b => { b.onclick = () => open(+b.dataset.i); });
   const hq = $('hq'), hres = $('hres');
   hq.oninput = () => {
-    const q = norm(hq.value.trim()), hits = [];
-    if (q.length >= 2) for (let i = 0; i < N && hits.length < 7; i++) if (P.nn[i].includes(q)) hits.push(i);
+    const q = hq.value.trim(), hits = q.length >= 2 ? suggest(q, 7) : [];
     hres.hidden = q.length < 2;
-    hres.innerHTML = hits.length ? hits.map(i => { const pl = placeNames(i); return `<button type="button" data-i="${i}"><b>${esc(P.n[i])}</b><small>${esc([pl.g, pl.s || pl.c].filter(Boolean).join(' · '))}</small><span>${P.e[i] == null ? '–' : fmt.format(P.e[i]) + ' m'}</span></button>`; }).join('')
+    hres.innerHTML = hits.length ? (searchPeaks(q).similar ? '<p class="note">Meintest du …</p>' : '') + hits.map(i => { const pl = placeNames(i); return `<button type="button" data-i="${i}"><b>${esc(P.n[i])}</b><small>${esc([aliasText(i), pl.g, pl.s || pl.c].filter(Boolean).join(' · '))}</small><span>${P.e[i] == null ? '–' : fmt.format(P.e[i]) + ' m'}</span></button>`; }).join('')
       : '<p class="note">Kein Gipfel mit diesem Namen gefunden.</p>';
     hres.querySelectorAll('button').forEach(b => { b.onclick = () => open(+b.dataset.i); });
   };
@@ -2125,8 +2195,7 @@ function newPlan(i0, edit) {                            // create (or edit) a pl
     `<div class="ascbtns"><button type="submit" class="primary">${edit ? 'Speichern' : 'Plan anlegen'}</button><button type="button" class="onmap" id="plcancel">Abbrechen</button></div><p class="note" id="plmsg" role="status"></p></form>`;
   $('plx').onclick = $('plcancel').onclick = () => dlg.close();
   const q = $('plq'), res = $('plres');
-  q.oninput = () => { peak = -1; const t = norm(q.value.trim()), hits = [];
-    if (t.length >= 2) for (let k = 0; k < N && hits.length < 6; k++) if (D.peaks.nn[k].includes(t)) hits.push(k);
+  q.oninput = () => { peak = -1; const t = q.value.trim(), hits = t.length >= 2 ? suggest(t, 6) : [];
     res.hidden = t.length < 2;
     res.innerHTML = hits.map(k => { const pl = placeNames(k); return `<button type="button" data-i="${k}"><b>${esc(D.peaks.n[k])}</b><small>${esc([pl.g, pl.s || pl.c].filter(Boolean).join(' · '))}</small><span>${D.peaks.e[k] == null ? '–' : fmt.format(D.peaks.e[k])}</span></button>`; }).join('') || '<p class="note">Kein Gipfel gefunden.</p>';
     res.querySelectorAll('button').forEach(b => { b.onclick = () => { peak = +b.dataset.i; q.value = D.peaks.n[peak]; res.hidden = true; if (!$('pltitel').value.trim()) $('pltitel').value = D.peaks.n[peak]; }; }); };
@@ -2631,8 +2700,16 @@ async function loadMyTours() {
   if (count != null) { myTours = count; }
 }
 let bookSort = 'date';
-function showBook() {
-  if (pageMode) explore();
+const peakTitle = i => `${D.peaks.n[i]}${D.peaks.e[i] != null ? ' (' + fmt.format(D.peaks.e[i]) + ' m)' : ''} – Alpengipfel`;
+function closeBook() {
+  $('bookpanel').hidden = true; markNav();
+  document.title = selected >= 0 ? peakTitle(selected) : 'Alpengipfel';
+}
+function showBook(noPush) {
+  const fresh = $('bookpanel').hidden;
+  if (pageMode) explore(true);
+  if (fresh && noPush !== true && !(selected >= 0)) pushUrl(ROOT + '#gipfelbuch');
+  document.title = 'Gipfelbuch – Alpengipfel';
   const P = D.peaks, doneIdx = [], el = $('bookpanel');
   for (let i = 0; i < N; i++) if (book.done[P.id[i]] != null) doneIdx.push(i);
   const wishN = Object.keys(book.wish).filter(id => indexOfId(+id) >= 0).length;
@@ -2663,7 +2740,7 @@ function showBook() {
     `<div class="acct"><h3 class="h3">Konto</h3><p class="note">${sbUser ? 'Angemeldet als ' + esc((sbUser.user_metadata && sbUser.user_metadata.username) || sbUser.email || '') + '.' : 'Mit einem Konto bleibt dein Gipfelbuch gespeichert und ist auf jedem Gerät dasselbe.'}</p><div class="links"><button type="button" id="toprofile">${sbUser ? 'Zum Profil' : 'Anmelden oder Konto anlegen'}</button></div></div>` +
     `<p class="note" id="bookmsg">${sbUser ? 'Dein Gipfelbuch liegt in deinem Konto und zusätzlich in diesem Browser.' : 'Ohne Anmeldung wird das Gipfelbuch nur in diesem Browser auf diesem Gerät gespeichert.'}${HOSTED ? ' Mit „Sichern“ kannst du es als Datei ablegen und auf einem anderen Gerät wiederherstellen.' : ''}</p>`;
   el.hidden = false; el.scrollTop = 0; setView('list'); markNav();
-  $('bookback').onclick = () => { el.hidden = true; markNav(); };
+  $('bookback').onclick = () => { closeBook(); if (selected < 0) pushUrl(ROOT + '#karte'); };
   if ($('bex1')) { $('bex1').onclick = () => { const k = indexOfId(27384190); if (k >= 0) { el.hidden = true; markNav(); showDetail(k, false); } }; $('bex2').onclick = () => showHome(); }
   $('toprofile').onclick = () => showProfile();
   const show = v => { el.hidden = true; markNav(); if (selected >= 0) closeDetail(); $('book').value = v; apply(); fitToFilter(); };
@@ -2711,7 +2788,7 @@ function showBook() {
 const km = v => v < 10 ? n1(v) + ' km' : fmt.format(Math.round(v)) + ' km';
 function locate() {
   const msg = $('nearmsg');
-  const fail = () => { msg.hidden = false; msg.textContent = 'Der Standort konnte nicht ermittelt werden. Erlaube den Zugriff im Browser; innerhalb von claude.ai steht er nicht zur Verfügung.'; if ($('sort').value === 'near') { $('sort').value = 'hd'; apply(); } };
+  const fail = () => { msg.hidden = false; msg.textContent = 'Der Standort konnte nicht ermittelt werden. Erlaube den Zugriff auf deinen Standort im Browser und in den Einstellungen des Geräts.'; if ($('sort').value === 'near') { $('sort').value = 'hd'; apply(); } };
   if (!navigator.geolocation) return fail();
   msg.hidden = false; msg.textContent = 'Standort wird ermittelt …';
   navigator.geolocation.getCurrentPosition(pos => {
@@ -2736,11 +2813,12 @@ function setView(v) {
   $('tab-list').setAttribute('aria-pressed', String(v === 'list'));
   $('tab-map').setAttribute('aria-pressed', String(v === 'map'));
   if (v === 'map' && map) setTimeout(() => {
-    map.invalidateSize();
+    map.invalidateSize(); if (startBackground) startBackground();
     if (selected >= 0) loadTrails(selected);
     if (!mapShown) { mapShown = true; if (selected >= 0) return; if (idx.length && idx.length < N) fitToFilter(); else map.fitBounds(ALPS_BOUNDS); }
   }, 0);
 }
+let startBackground = null;
 function initMap() {
   if (!window.L) { $('map').innerHTML = '<div class="empty">Die Kartenbibliothek konnte nicht geladen werden. Liste und Filter funktionieren trotzdem.</div>'; return; }
   $('map').setAttribute('role', 'application'); $('map').setAttribute('aria-label', 'Karte der Gipfel, Hütten und Wege. Alle Gipfel sind auch über die Liste erreichbar.');
@@ -2758,9 +2836,9 @@ function initMap() {
     alps: { stroke: false, fillColor: cssColors['--map-alps'], fillOpacity: 1, interactive: false },
     lakes: { stroke: false, fillColor: cssColors['--map-water'], fillOpacity: 1, interactive: false },
     groups: { color: cssColors['--map-group'], weight: 1, opacity: hasTiles ? .6 : .5, fill: false, interactive: false },
-    rhalo: { color: '#ffffff', weight: 6 * bw(), opacity: .7, fill: false, interactive: false },
+    rhalo: { color: isDark() ? '#0d1211' : '#ffffff', weight: 6 * bw(), opacity: .7, fill: false, interactive: false },
     rborders: { color: cssColors['--map-region'], opacity: 1, weight: 2.6 * bw(), dashArray: bw() < .75 ? '6 4' : '9 5', fill: false, interactive: false },
-    halo: { color: '#ffffff', weight: 7 * bw(), opacity: .8, fill: false, interactive: false },
+    halo: { color: isDark() ? '#0d1211' : '#ffffff', weight: 7 * bw(), opacity: .8, fill: false, interactive: false },
     borders: { color: cssColors['--map-border'], weight: 3 * bw(), opacity: 1, fill: false, interactive: false }
   });
   const layers = {};
@@ -2783,16 +2861,23 @@ function initMap() {
   }
   // Background map: free vector tiles from OpenFreeMap (OpenStreetMap data) with hill shading, drawn by MapLibre inside Leaflet.
   // An optional extra: without WebGL or without the tiles the own simple base map (Alps, lakes, borders) stays.
-  (async () => {
-    try { await loadMaplibre(); await loadGlue(); } catch (err) { return; }
-    let gl; try { gl = L.maplibreGL({ style: BASE_STYLE, interactive: false, attribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>' }).addTo(map); } catch (err) { return; }
-    const glm = gl.getMaplibreMap(); if (!glm) return;
+  let bgWanted = false, glm = null, glmDark = false;
+  const bordersFor = () => { const on = hasTiles && map.getZoom() >= BORDER_ZOOM; map.getPane('grenzen') && (map.getPane('grenzen').style.display = on ? 'none' : ''); };
+  map.on('zoomend', bordersFor);
+  const shade = () => { try { addHillshade(glm, glmDark ? .45 : .35, glmDark); } catch (err) { /* without shading */ } };
+  startBackground = async () => {                    // about 1 MB: only once the map is really on the screen
+    if (bgWanted || pageMode || !$('map').clientWidth) return; bgWanted = true;
+    let style; try { [style] = await Promise.all([mapStyle(true), loadMaplibre()]); await loadGlue(); } catch (err) { bgWanted = false; return; }
+    glmDark = isDark();
+    let gl; try { gl = L.maplibreGL({ style, interactive: false, attribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>' }).addTo(map); } catch (err) { return; }
+    glm = gl.getMaplibreMap(); if (!glm) return;
     glm.on('load', () => {
-      try { addHillshade(glm, 0.35); } catch (err) { /* without shading */ }
+      shade();
       if (layers.alps) { map.removeLayer(layers.alps); map.removeLayer(layers.lakes); }
-      hasTiles = true; if (layers.groups) layers.groups.setStyle(baseStyle().groups); peakLayer.redraw();
+      hasTiles = true; bordersFor(); if (layers.groups) layers.groups.setStyle(baseStyle().groups); peakLayer.redraw();
     });
-  })();
+  };
+  const themeMap = async () => { if (!glm || glmDark === isDark()) return; glmDark = isDark(); try { glm.setStyle(await mapStyle(true), { diff: false }); glm.once('style.load', shade); } catch (err) { /* keeps the old colours */ } };
 
   const PeakLayer = L.Layer.extend({
     onAdd(m) {
@@ -2847,7 +2932,7 @@ function initMap() {
           const tw = ctx.measureText(t).width / 2 + 6;
           if (placed.some(q => Math.abs(q[0] - p.x) < q[2] + tw && Math.abs(q[1] - p.y) < 18)) continue;
           placed.push([p.x, p.y, tw]);
-          label(ctx, t, p.x, p.y, color, hasTiles ? '#ffffff' : null);
+          label(ctx, t, p.x, p.y, color, hasTiles && !isDark() ? '#ffffff' : null);
         }
       };
       if ('letterSpacing' in ctx) ctx.letterSpacing = '3px';
@@ -2958,7 +3043,7 @@ function initMap() {
     tip.style.left = ev.containerPoint.x + 'px'; tip.style.top = ev.containerPoint.y + 'px'; tip.hidden = false;
   });
   map.on('mouseout movestart', () => { tip.hidden = true; });
-  const restyle = () => { if (pageMode === 'home') drawHero(); readColors(); const s2 = baseStyle(); for (const k in layers) if (map.hasLayer(layers[k])) layers[k].setStyle(s2[k]); peakLayer.redraw(); renderList(); };
+  const restyle = () => { if (pageMode === 'home') drawHero(); readColors(); const s2 = baseStyle(); for (const k in layers) if (map.hasLayer(layers[k])) layers[k].setStyle(s2[k]); peakLayer.redraw(); renderList(); themeMap(); };
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', restyle);
   new MutationObserver(restyle).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }
@@ -2966,25 +3051,28 @@ function initMap() {
 /* ---------- boot ---------- */
 async function boot() {
   readColors();
+  let geoLater = null;
   try {
     const inP = $('data-peaks'), inG = $('data-geo');   // the single-file build carries the data inline
     if (inP) { D = JSON.parse(inP.textContent); GEO = inG ? JSON.parse(inG.textContent) : null; inlineDetails = JSON.parse($('data-details').textContent); }
     else {
-      const [d, g] = await Promise.all([
-        fetch(ROOT + 'data/peaks.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
-        fetch(ROOT + 'data/geo.json').then(r => r.ok ? r.json() : null).catch(() => null)
-      ]);
-      D = d; GEO = g;
+      if (HOSTED && location.pathname === ROOT && !location.hash) renderEarlyHome();
+      const geo = () => fetch(ROOT + 'data/geo.json').then(r => r.ok ? r.json() : null).catch(() => null);
+      if (!early) geoLater = geo();
+      D = await fetch(ROOT + 'data/peaks.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+      if (early) geoLater = geo(); else GEO = await geoLater;              // the start page shows first, borders and huts follow
     }
   } catch (err) {
-    $('loading').textContent = 'Die Gipfeldaten konnten nicht geladen werden. Lade die Seite neu; wenn du die App lokal öffnest, starte sie über einen Webserver (siehe README).';
+    const el = early ? $('hres') : $('loading'); el.hidden = false;
+    el.textContent = 'Die Gipfeldaten konnten nicht geladen werden. Lade die Seite neu; wenn du die App lokal öffnest, starte sie über einen Webserver (siehe README).';
     return;
   }
+  if (early && $('hq')) early.text = $('hq').value.trim();
   const P = D.peaks; N = P.n.length;
-  P.nn = P.n.map((n, i) => norm(n + (P.an[i] ? ' ' + P.an[i] : '')));
+  buildSearch();
   $('sub').textContent = `${fmt.format(N)} benannte Gipfel aus OpenStreetMap, Stand ${D.meta.date}`;
   buildFilters();
-  initMap();
+  if (!early) initMap();
   let t;
   const debounced = () => { clearTimeout(t); t = setTimeout(apply, 140); };
   $('q').addEventListener('input', debounced);
@@ -2994,7 +3082,7 @@ async function boot() {
   $('state').addEventListener('change', () => { apply(); fitToFilter(); });
   $('group').addEventListener('change', () => { apply(); fitToFilter(); });
   $('kind').addEventListener('change', () => { apply(); fitToFilter(); });
-  $('sort').addEventListener('change', () => { if ($('sort').value === 'near' && !me) locate(); else apply(); });
+  $('sort').addEventListener('change', () => { sortChosen = $('sort').value === 'hd'; if ($('sort').value === 'near' && !me) locate(); else apply(); });
   $('book').addEventListener('change', () => { apply(); fitToFilter(); });
   checkNewAwards();                                   // baseline of the awards already earned in this browser
   $('radius').addEventListener('change', () => { apply(); fitToFilter(); });
@@ -3012,7 +3100,7 @@ async function boot() {
   let legOpen = !MOBILE(); try { const v = localStorage.getItem('alpengipfel.legende'); if (v) legOpen = v === '1'; } catch (err) { /* default */ }
   const setLeg = open => { legOpen = open; $('legendbox').dataset.open = String(open); $('legtoggle').setAttribute('aria-expanded', String(open)); };
   setLeg(legOpen); $('legtoggle').onclick = () => { setLeg(!legOpen); try { localStorage.setItem('alpengipfel.legende', legOpen ? '1' : '0'); } catch (err) { /* not remembered */ } };
-  initSheet(); $('navexp').addEventListener('click', () => explore()); $('openprofile').addEventListener('click', () => showProfile()); $('navfeed').addEventListener('click', () => showFeed()); $('navplan').addEventListener('click', () => showPlans());
+  initSheet(); $('navexp').addEventListener('click', () => { if (!$('bookpanel').hidden) closeBook(); explore(); }); $('openprofile').addEventListener('click', () => showProfile()); $('navfeed').addEventListener('click', () => showFeed()); $('navplan').addEventListener('click', () => showPlans());
   $('v3close').addEventListener('click', close3d);
   $('huts').checked = showHuts;
   $('huts').addEventListener('change', () => { showHuts = $('huts').checked; try { localStorage.setItem('alpengipfel.huts', showHuts ? '1' : '0'); } catch (err) { /* not remembered */ } if (map) map.closePopup(); if (peakLayer) peakLayer.redraw(); });
@@ -3031,6 +3119,13 @@ async function boot() {
   initAccount();
   if (HOSTED) countVisit();
   if (HOSTED) { addEventListener('popstate', route); route(); } else showHome(true);
+  const asked = HOSTED && location.pathname === ROOT && (new URLSearchParams(location.search).get('q') || '').trim().slice(0, 80);
+  if (asked) { history.replaceState({}, '', ROOT + '#karte'); explore(true); $('q').value = asked; apply(); }      // from the search field of the 404 page
+  const typed = early && !asked && early.text; if (typed) { $('hq').value = typed; $('hq').focus(); $('hq').oninput(); } else if (early && early.go) $(early.go).click();
+  const late = early; early = null;
+  if (late) geoLater.then(g => { GEO = g; if ($('khuts')) $('khuts').textContent = hutCount(); initMap(); if (!map) return;
+    if (selected >= 0) showDetail(selected, false, true); else if (!pageMode && idx.length < N) fitToFilter(); if (startBackground) startBackground(); });
+  else if (startBackground) startBackground();
   if (HOSTED && 'serviceWorker' in navigator) navigator.serviceWorker.register(ROOT + 'sw.js').catch(() => { /* the app works without it */ });
   if (window.AG_LEGAL) { $('foot').hidden = false; $('foot').innerHTML = `${window.AG_SUPPORT ? `<a class="support" href="${esc(window.AG_SUPPORT)}" target="_blank" rel="noopener">Unterstützen</a>` : ''}<button type="button" class="linkbtn" id="footfb">Feedback</button><a href="${ROOT}impressum.html">Impressum</a><a href="${ROOT}datenschutz.html">Datenschutz</a><a href="${ROOT}nutzungsbedingungen.html">Nutzungsbedingungen</a><span>Daten: © OpenStreetMap-Mitwirkende, Camptocamp, MET Norway</span>`; $('footfb').onclick = () => openFeedback(); }
 }

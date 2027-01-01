@@ -35,12 +35,14 @@
       <span><strong id="count">–</strong> Gipfel</span>
       <button class="reset" id="reset" type="button" hidden>Filter zurücksetzen</button>
       <select id="sort" aria-label="Sortierung">
-        <option value="hd">Höchste zuerst</option>
+        <option value="rel" hidden disabled>Beste Treffer</option>
+        <option value="hd" selected>Höchste zuerst</option>
         <option value="ha">Niedrigste zuerst</option>
         <option value="na">Name A–Z</option>
         <option value="near">Nächste zuerst</option>
       </select>
     </div>
+    <p class="simnote" id="similar" role="status" hidden>Kein genauer Treffer. Ähnliche Namen:</p>
     <div class="list" id="list" tabindex="0"><div class="spacer" id="spacer"></div></div>
     <footer class="foot" id="foot" hidden></footer>
     <div class="detail" id="detail" hidden></div>

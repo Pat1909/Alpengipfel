@@ -22,7 +22,9 @@ leaflet_css = re.sub(r'[^{}]*\{[^{}]*url\(images/[^{}]*\}', '', leaflet_css)    
 css = leaflet_css.strip() + '\n' + open('src/app.css').read()
 shell = open('src/shell.html').read()
 js = open('src/app.js').read().replace("/*__SHELL__*/''", json.dumps(shell, ensure_ascii=False).replace('</', '<\\/'))
-assert '__SHELL__' not in js
+hero = open('src/hero.html').read().strip()
+js = js.replace("/*__HERO__*/''", json.dumps(hero, ensure_ascii=False).replace('</', '<\\/'))
+assert '__SHELL__' not in js and '__HERO__' not in js
 
 os.makedirs('docs/assets', exist_ok=True); os.makedirs('dist', exist_ok=True)
 open('docs/assets/app.css', 'w').write(css)
@@ -78,6 +80,7 @@ def og_tags(title, desc, url, image_id=None, alt=''):
             f'<meta property="og:image:alt" content="{E(alt or title)}">\n<meta name="twitter:card" content="summary_large_image">\n<meta name="twitter:title" content="{E(title)}">\n'
             f'<meta name="twitter:description" content="{E(desc)}">\n<meta name="twitter:image" content="{SITE_URL}{img}">\n')
 def page(base, title, desc, canonical, static, extra_head='', peak=None):
+    extra_head += f'<link rel="preload" href="{base}data/peaks.json" as="fetch" crossorigin fetchpriority="low">\n'
     extra_head = og_tags(title, desc, canonical, peak, title) + extra_head
     boot = f"<script>window.AG_BASE={json.dumps(base)};" + (f"window.AG_PEAK={peak};" if peak else '') + ('window.AG_LEGAL=1;' if LEGAL else '') + (f"window.AG_SUPPORT={json.dumps(LEGAL['support_url'])};" if LEGAL and LEGAL.get('support_url') else '') + "</script>"
     return ('<!doctype html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n'
@@ -90,9 +93,22 @@ def page(base, title, desc, canonical, static, extra_head='', peak=None):
             '<style>html{color-scheme:light}body{margin:0}[hidden]{display:none!important}</style>\n</head>\n<body>\n'
             f'<div id="app-root" style="height:100%">{static}</div>\n<script src="{base}assets/leaflet.js"></script>\n<script src="{base}assets/supabase.js"></script>\n{boot}\n<script src="{base}assets/app.js?v={V}"></script>\n</body>\n</html>\n')
 
-intro = ('<article class="static"><h1>Alpengipfel</h1>'
-         f'<p>Alle {num(N)} benannten Gipfel der Alpen aus OpenStreetMap: filterbar nach Höhe, Land, Bundesland und Gebirgsgruppe, '
-         'mit Karte, Wanderrouten, Gipfelbuch und Bergwetter für jeden Gipfel.</p></article>')
+# wrong or outdated addresses: GitHub Pages serves this page from any path, so every link starts at the root
+open('docs/404.html', 'w').write('<!doctype html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    '<title>Seite nicht gefunden – Alpengipfel</title>\n<meta name="robots" content="noindex">\n<link rel="icon" href="/assets/icon-192.png">\n<link rel="stylesheet" href="/assets/fonts.css">\n'
+    f'<link rel="stylesheet" href="/assets/app.css?v={V}">\n<script>try{{var t=localStorage.getItem(\'alpengipfel.theme\');if(t)document.documentElement.setAttribute(\'data-theme\',t)}}catch(e){{}}</script>\n'
+    '<style>body{margin:0}</style>\n</head>\n<body class="hubbody">\n<header class="hubtop"><a class="brand" href="/"><img class="logo" src="/assets/icon-192.png" alt=""><span>Alpengipfel</span></a></header>\n'
+    '<main class="hub nf"><h1>Hier ist kein Gipfel</h1><p>Diese Seite gibt es nicht oder nicht mehr. Vielleicht ist der Link unvollständig. Suche den Gipfel nach seinem Namen:</p>'
+    '<form action="/" method="get" role="search" class="nfs"><input type="search" name="q" aria-label="Gipfel suchen" placeholder="Gipfel suchen, z. B. Watzmann" autocomplete="off" required><button type="submit" class="cta">Suchen</button></form>'
+    '<p class="nfl"><a href="/">Startseite</a> · <a href="/#karte">Karte und Liste</a> · <a href="/gebirge/">Gebirgsgruppen</a> · <a href="/listen/viertausender.html">Viertausender</a></p></main>\n</body>\n</html>\n')
+
+# the start page is complete before any script runs; app.js takes it over (see renderEarlyHome)
+intro = (shell.replace('id="app" ', 'id="app" data-page="home" ', 1)
+         .replace('<main class="page" id="page" hidden></main>', '<main class="page" id="page"><div class="home">' + hero.replace('__COUNT__', f'{num(N)} benannte Gipfel').replace('__TITLE__', 'Finde deinen nächsten Gipfel in den Alpen')
+                  + f'<p class="note">Alle {num(N)} benannten Gipfel der Alpen aus OpenStreetMap: filterbar nach Höhe, Land, Bundesland und Gebirgsgruppe, '
+                  'mit Karte, Wanderrouten, Gipfelbuch und Bergwetter für jeden Gipfel.</p></div></main>', 1)
+         + "<script>if(location.hash||/[?&]q=/.test(location.search)){document.getElementById('page').hidden=true;document.getElementById('app').dataset.page=''}</script>")
+assert 'id="hq"' in intro and 'data-page="home"' in intro
 open('docs/index.html', 'w').write(page('', 'Alpengipfel', f'Alle {num(N)} benannten Gipfel der Alpen mit Karte, Höhe, Lage, Routen und Bergwetter.', SITE_URL, intro))
 
 # ---------- summit pages with readable content, and overview pages (mountain groups, countries, regions, lists) ----------

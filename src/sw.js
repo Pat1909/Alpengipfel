@@ -28,7 +28,11 @@ self.addEventListener('fetch', event => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const cached = (await cache.match(req, { ignoreSearch: true })) || (await caches.match(req, { ignoreSearch: true }));
-    const network = fetch(req).then(res => { if (res.ok) cache.put(req, res.clone()); return res; });
+    const network = fetch(req).then(res => {
+      if (res.ok) cache.put(req, res.clone());
+      if (res.status >= 500 && cached) throw new Error(res.status);      // the server has a problem: show the saved copy instead of its error page
+      return res;
+    });
     try {
       // with a cached copy at hand, wait at most 4 seconds for the network
       return await (cached ? Promise.race([network, new Promise((_, no) => setTimeout(no, 4000))]) : network);

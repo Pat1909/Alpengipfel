@@ -126,13 +126,12 @@ erforderlich, werden nicht zu Werbe- oder Analysezwecken verwendet und lassen si
 <h2>Standort</h2>
 <p>Wenn Sie „Standort verwenden“ wählen, fragt Ihr Browser Sie um Erlaubnis. Der Standort wird nur in Ihrem Browser verwendet, um Entfernungen zu berechnen und Sie auf der Karte anzuzeigen. Er wird weder an uns noch an Dritte übermittelt und nicht gespeichert.</p>
 <h2>Eingebundene Dienste</h2>
-<p>Die folgenden Inhalte lädt Ihr Browser direkt beim jeweiligen Anbieter. Dabei wird Ihre IP-Adresse an den Anbieter übermittelt, bei Wetter und Wegen außerdem die Koordinaten bzw. die Kennung des geöffneten Gipfels.
-Rechtsgrundlage ist unser berechtigtes Interesse, Karte, Wetter und Wege anzuzeigen (Art. 6 Abs. 1 lit. f DSGVO).</p>
+<p>Die folgenden Inhalte lädt Ihr Browser direkt beim jeweiligen Anbieter. Dabei wird Ihre IP-Adresse an den Anbieter übermittelt, bei der Wettervorhersage außerdem die Koordinaten des geöffneten Gipfels.
+Rechtsgrundlage ist unser berechtigtes Interesse, Karte und Wetter anzuzeigen (Art. 6 Abs. 1 lit. f DSGVO).</p>
 <ul><li><b>Hintergrundkarte</b> (Kartenkacheln, Schriften und Symbole): OpenFreeMap (<a href="https://openfreemap.org/">openfreemap.org</a>), ein freier Kartendienst auf Basis von OpenStreetMap</li>
 <li><b>Höhendaten für die Reliefschattierung der Karte, die 3D-Ansicht und die Aufstiege</b>: Terrain Tiles, bereitgestellt über Amazon Web Services, Inc., 410 Terry Avenue North, Seattle, WA 98109, USA; dabei kann Ihre IP-Adresse in die USA übermittelt werden</li>
-<li><b>Wettervorhersage:</b> Norwegisches Meteorologisches Institut (MET Norway), Henrik Mohns plass 1, 0371 Oslo, Norwegen (<a href="https://api.met.no/doc/TermsOfService">Nutzungsbedingungen</a>)</li>
-<li><b>Wegverläufe:</b> QLever, Lehrstuhl für Algorithmen und Datenstrukturen der Albert-Ludwigs-Universität Freiburg, Deutschland; ersatzweise die Overpass-Schnittstellen von FOSSGIS e.V., Deutschland (overpass-api.de), und Private.coffee, Österreich</li></ul>
-<p>Schriften und Programmbibliotheken werden von dieser Website selbst ausgeliefert, nicht von Dritten.</p>
+<li><b>Wettervorhersage:</b> Norwegisches Meteorologisches Institut (MET Norway), Henrik Mohns plass 1, 0371 Oslo, Norwegen (<a href="https://api.met.no/doc/TermsOfService">Nutzungsbedingungen</a>)</li></ul>
+<p>Schriften, Programmbibliotheken und die Daten der Wege und Routen werden von dieser Website selbst ausgeliefert, nicht von Dritten.</p>
 {support}<h2>Links zu anderen Websites</h2>
 <p>Die Website verlinkt unter anderem auf OpenStreetMap, Wikipedia, Camptocamp, Waymarked Trails, OpenTopoMap und Windy. Erst wenn Sie einen solchen Link öffnen, gelten die Datenschutzbestimmungen des jeweiligen Anbieters.</p>
 <h2>Ihre Rechte</h2>
